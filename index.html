@@ -1,0 +1,887 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b1220">
+<title>VectorSpeed — AI Speed Camera</title>
+<!--
+  DEPENDENCIES (downloaded at run time, internet needed on first use):
+    TensorFlow.js 4.22.0        https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0
+    COCO-SSD 2.2.3              https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3
+    COCO-SSD weights            fetched by the library from Google's model hosting
+  Video is processed on this device only. Serve over HTTPS or http://localhost.
+  Educational estimator. NOT a certified or legal speed-enforcement device.
+-->
+<style>
+:root{--bg:#0b1220;--panel:#131c2e;--panel2:#1a2439;--line:#26334d;--text:#e8eefb;--mute:#8d9ab5;--accent:#4c8dff;--green:#22c55e;--amber:#f5a524;--red:#ef4444}
+[data-theme=light]{--bg:#eef1f6;--panel:#fff;--panel2:#f3f5f9;--line:#d5dbe6;--text:#141b2b;--mute:#5a667d;--accent:#1d64e0;--green:#128a3e;--amber:#a96800;--red:#c92a2a}
+*{box-sizing:border-box}
+html,body{margin:0;overflow-x:hidden}
+body{background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding-bottom:calc(72px + env(safe-area-inset-bottom))}
+button,input,select{font:inherit;color:inherit}
+button,select,input[type=number]{background:var(--panel2);border:1px solid var(--line);border-radius:10px;min-height:42px;padding:0 12px}
+button{cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:7px}
+button:hover{border-color:var(--accent)}
+button:disabled{opacity:.45;cursor:default}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button.danger{color:var(--red)}
+button.on{outline:2px solid var(--accent)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+header{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;padding:10px 12px;border-bottom:1px solid var(--line)}
+h1{font-size:16px;margin:0;display:flex;gap:8px;align-items:center}
+h2{font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--mute);margin:0 0 10px}
+.pills{display:flex;flex-wrap:wrap;gap:6px}
+.pill{border:1px solid var(--line);border-radius:99px;padding:3px 10px;font-size:12px;background:var(--panel)}
+.pill::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--mute);margin-right:6px}
+.pill.ok::before{background:var(--green)}.pill.warn::before{background:var(--amber)}.pill.bad::before{background:var(--red)}
+main{display:grid;gap:12px;padding:12px;grid-template-columns:minmax(0,1fr);max-width:1600px;margin:auto}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px;min-width:0}
+#stage{position:relative;background:#000;border-radius:14px;overflow:hidden;aspect-ratio:var(--ar,4/3);max-height:74vh;width:100%;border:2px solid var(--line)}
+#stage.live{border-color:var(--green)}
+#stage video,#stage canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+#overlay.edit{touch-action:none;cursor:crosshair}
+#empty{position:absolute;inset:0;display:flex;flex-direction:column;gap:12px;align-items:center;justify-content:center;text-align:center;padding:20px;color:#cbd5e8}
+#empty[hidden]{display:none}
+#empty{overflow:auto;justify-content:safe center}
+#emptyMsg{white-space:pre-line;max-width:520px}
+#stage.help:not(.fs){aspect-ratio:auto;height:420px}
+#retryCam[hidden],#startCam[hidden]{display:none}
+#rec{position:absolute;top:8px;left:8px;background:#000a;color:#fff;padding:4px 9px;border-radius:8px;font-size:12px}
+#rec.live::before{content:"● ";color:var(--red);animation:blink 1.2s infinite}
+#fps{position:absolute;top:8px;right:8px;background:#000a;color:#fff;padding:4px 9px;border-radius:8px;font-size:11px;font-variant-numeric:tabular-nums}
+#flash{position:absolute;inset:0;border:8px solid var(--red);opacity:0;pointer-events:none}
+#flash.go{animation:flash 1s ease-out}
+@keyframes blink{50%{opacity:.4}}@keyframes flash{0%,35%{opacity:1}100%{opacity:0}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important}}
+#stage.fs,#stage:fullscreen{position:fixed;inset:0;z-index:50;max-height:none;height:100%;aspect-ratio:auto;border-radius:0}
+#exitfs{position:absolute;bottom:14px;right:14px;display:none;background:#000b;color:#fff;z-index:2}
+#stage.fs #exitfs,#stage:fullscreen #exitfs{display:inline-flex}
+#banner{margin:8px 0 0;padding:9px 12px;border-radius:10px;border:1px solid var(--amber);color:var(--amber);font-weight:600}
+#banner.ok{border-color:var(--green);color:var(--green)}
+.controls{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:8px;margin-top:10px}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:12px}
+.stat{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:9px 10px}
+.stat b{display:block;font-size:22px;font-variant-numeric:tabular-nums}
+.stat span{font-size:11px;color:var(--mute)}
+label{display:flex;justify-content:space-between;align-items:center;gap:10px;margin:9px 0}
+label>span{flex:1}
+input[type=number],select{width:130px;max-width:52%}
+input[type=range]{width:45%}
+input[type=checkbox]{width:20px;height:20px;accent-color:var(--accent)}
+details{border-top:1px solid var(--line);padding:8px 0}
+summary{cursor:pointer;font-weight:600;min-height:32px;display:flex;align-items:center}
+.hint{color:var(--mute);font-size:12px;margin:6px 0}
+#log{list-style:none;padding:0;margin:0;max-height:230px;overflow:auto}
+#log li{padding:7px 0;border-bottom:1px solid var(--line);font-size:13px}
+nav{position:fixed;left:0;right:0;bottom:0;display:grid;grid-template-columns:repeat(4,1fr);gap:6px;padding:8px 8px calc(8px + env(safe-area-inset-bottom));background:var(--panel);border-top:1px solid var(--line);z-index:20}
+nav button{flex-direction:column;gap:2px;font-size:11px;min-height:50px;padding:0}
+dialog{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:16px;width:min(960px,calc(100vw - 20px));max-height:90vh;padding:14px}
+dialog::backdrop{background:#000b}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
+#grid{display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(230px,1fr))}
+.ev{background:var(--panel2);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.ev img{width:100%;display:block;aspect-ratio:16/10;object-fit:cover;cursor:zoom-in}
+.ev div{padding:9px;font-size:12px}
+#view img{width:100%;border-radius:10px}
+#toast{position:fixed;left:12px;right:12px;bottom:84px;margin:auto;max-width:460px;background:var(--panel2);border:1px solid var(--accent);padding:10px 14px;border-radius:12px;z-index:60;text-align:center}
+#toast[hidden]{display:none}
+#toast{overflow-wrap:anywhere}
+@media(min-width:1000px){
+ body{padding-bottom:0}nav{display:none}
+ main{grid-template-columns:minmax(0,1fr) 360px;align-items:start}
+ .stats{grid-template-columns:repeat(6,minmax(0,1fr))}
+ #side{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow:auto}
+}
+@media(orientation:landscape) and (max-height:520px){#stage{max-height:80vh}}
+</style>
+</head>
+<body>
+<header>
+ <h1><svg viewBox="0 0 24 24"><path d="M3 8h4l2-3h6l2 3h4v11H3z"/><circle cx="12" cy="13" r="3.5"/></svg>VectorSpeed</h1>
+ <div class="pills">
+  <span class="pill" id="pCam">Camera off</span>
+  <span class="pill" id="pPerm">Permission: not requested</span>
+  <span class="pill" id="pAI">AI: loading…</span>
+  <span class="pill warn" id="pCal">Not calibrated</span>
+ </div>
+</header>
+<main>
+ <section>
+  <div id="stage">
+   <video id="video" playsinline muted autoplay></video>
+   <canvas id="overlay"></canvas>
+   <div id="empty"><div id="emptyMsg">Mount the device so it cannot move, with a side or elevated view of the road.</div><button class="primary" id="startCam">Enable camera</button><button class="primary" id="retryCam" hidden>Retry Camera</button></div>
+   <div id="rec">STANDBY</div><div id="fps"></div><div id="flash"></div>
+   <button id="exitfs">Exit fullscreen</button>
+  </div>
+  <div id="banner" role="status">Speed measurement unavailable — camera calibration required.</div>
+  <div class="controls">
+   <button class="primary" id="bDetect">Start detection</button>
+   <button id="bStop">Stop camera</button>
+   <button id="bSwitch">Switch camera</button>
+   <button id="bFull">Fullscreen</button>
+   <button id="bLines">Edit lines</button>
+   <button id="bZone">Edit zone</button>
+   <button id="bCal">Calibrate</button>
+   <button id="bSnap">Snapshot</button>
+   <button id="bGal">Evidence</button>
+   <button id="bSet">Settings</button>
+  </div>
+  <div class="stats">
+   <div class="stat"><b id="sTotal">0</b><span>Vehicles detected</span></div>
+   <div class="stat"><b id="sNow">0</b><span>Tracking now</span></div>
+   <div class="stat"><b id="sOver">0</b><span>Overspeed events</span></div>
+   <div class="stat"><b id="sAvg">—</b><span>Average km/h (est.)</span></div>
+   <div class="stat"><b id="sMax">—</b><span>Highest km/h (est.)</span></div>
+   <div class="stat"><b id="sQual">—</b><span>Calibration quality</span></div>
+  </div>
+  <div class="card" style="margin-top:12px"><h2>Measurement history (this session)</h2><ul id="log"><li class="hint">No vehicle has crossed both lines yet.</li></ul></div>
+ </section>
+ <aside class="card" id="side">
+  <h2>Settings</h2>
+  <details open><summary>Speed and calibration</summary>
+   <label><span>Speed limit (km/h)</span><input type="number" data-k="limit" min="5" max="250"></label>
+   <label><span>Warning from (% of limit)</span><input type="number" data-k="warnPct" min="50" max="100"></label>
+   <label><span>Distance between lines (m)</span><input type="number" data-k="distance" min="1" max="200" step="0.1"></label>
+   <label><span>Distance tolerance (±%)</span><input type="number" data-k="distTol" min="0" max="20" step="0.5"></label>
+   <label><span>Flag only if the low end of the range is over the limit</span><input type="checkbox" data-k="strict"></label>
+   <p class="hint"><b>How to calibrate:</b> 1) Fix the camera. 2) Mark two lines across the road, a measured distance apart (8–20 m works well). 3) Tap <b>Edit lines</b> and drag A and B exactly onto the marks <i>on the road surface</i>. 4) Enter the distance measured along the direction of travel. 5) Tap <b>Calibrate</b>. Because timing happens at real road marks, perspective does not distort the distance. Use one lane or direction per setup where possible.</p>
+   <p class="hint" id="qualText"></p>
+  </details>
+  <details><summary>Detection</summary>
+   <label><span>Sensitivity</span><input type="range" data-k="sens" min="0" max="100"></label>
+   <label><span>Minimum tracking confidence (%)</span><input type="number" data-k="minConf" min="30" max="95"></label>
+   <label><span>Cars (includes most vans)</span><input type="checkbox" data-k="car"></label>
+   <label><span>Motorcycles</span><input type="checkbox" data-k="motorcycle"></label>
+   <label><span>Buses</span><input type="checkbox" data-k="bus"></label>
+   <label><span>Trucks (some vans)</span><input type="checkbox" data-k="truck"></label>
+   <label><span>Model</span><select data-k="model"><option value="lite_mobilenet_v2">Fast (mobile)</option><option value="mobilenet_v2">More accurate</option></select></label>
+   <p class="hint">COCO-SSD has no separate “van” class.</p>
+  </details>
+  <details><summary>Camera</summary>
+   <label><span>Device</span><select id="camSel"><option value="">Rear (preferred)</option></select></label>
+   <label><span>Resolution</span><select data-k="res"><option value="640">640 × 480</option><option value="1280">1280 × 720</option><option value="1920">1920 × 1080</option></select></label>
+  </details>
+  <details><summary>Evidence and alerts</summary>
+   <label><span>Automatic evidence capture</span><input type="checkbox" data-k="auto"></label>
+   <label><span>Blur people, other vehicles and plate area</span><input type="checkbox" data-k="blur"></label>
+   <label><span>Sound alert</span><input type="checkbox" data-k="sound"></label>
+   <label><span>Visual warning</span><input type="checkbox" data-k="visual"></label>
+   <label><span>Vibration</span><input type="checkbox" data-k="vibrate"></label>
+   <p class="hint">Blur is approximate. Check an image before you share it.</p>
+  </details>
+  <details><summary>Appearance and data</summary>
+   <label><span>Theme</span><select data-k="theme"><option value="dark">Dark</option><option value="light">Light</option></select></label>
+   <p class="hint" id="storage">Storage: —</p>
+   <button id="bReset">Reset settings</button>
+   <p class="hint">Keys: Space start/pause · L lines · Z zone · C calibrate · S snapshot · G gallery · F fullscreen · E settings</p>
+  </details>
+  <p class="hint">Estimates only, not radar. Not a certified enforcement device; use for education and controlled testing.</p>
+ </aside>
+</main>
+<nav>
+ <button data-go="stage"><svg viewBox="0 0 24 24"><path d="M3 7h12v10H3zM15 11l6-4v10l-6-4"/></svg>Camera</button>
+ <button data-go="log"><svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>History</button>
+ <button data-go="gallery"><svg viewBox="0 0 24 24"><path d="M3 5h18v14H3zM3 16l5-5 5 5 3-3 5 5"/></svg>Evidence</button>
+ <button data-go="side"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 17h16M9 4v6M15 14v6"/></svg>Settings</button>
+</nav>
+<dialog id="gal">
+ <div class="bar"><h2 style="margin:0;flex:1">Evidence gallery</h2><button id="gClose">Close</button></div>
+ <div class="bar">
+  <select id="fSort" aria-label="Sort"><option value="new">Newest first</option><option value="old">Oldest first</option></select>
+  <select id="fCat" aria-label="Category"><option value="">All categories</option><option>car</option><option>motorcycle</option><option>bus</option><option>truck</option><option value="snapshot">snapshots</option></select>
+  <input type="number" id="fMin" placeholder="Min km/h" aria-label="Minimum speed">
+  <button id="xJson">Export JSON</button><button id="xCsv">Export CSV</button><button class="danger" id="xAll">Delete all</button>
+ </div>
+ <div id="grid"></div>
+</dialog>
+<dialog id="view"><div class="bar"><button id="vClose">Close</button></div><img id="vImg" alt="Evidence frame"><p id="vText"></p></dialog>
+<div id="toast" hidden role="alert"></div>
+
+<script id="core">
+/* ===== Pure measurement logic (no DOM) ===== */
+const Core = (() => {
+  const VEH = ['car','motorcycle','bus','truck'];
+  const speedKmh = (m, s) => (m > 0 && s > 0) ? m / s * 3.6 : null;
+  const iou = (a, b) => {
+    const w = Math.max(0, Math.min(a[0]+a[2], b[0]+b[2]) - Math.max(a[0], b[0]));
+    const h = Math.max(0, Math.min(a[1]+a[3], b[1]+b[3]) - Math.max(a[1], b[1]));
+    return w*h / (a[2]*a[3] + b[2]*b[3] - w*h || 1);
+  };
+  const anchor = b => ({x: b[0] + b[2]/2, y: b[1] + b[3]});   // road contact point
+  const clipped = b => b[0] < .005 || b[1] + b[3] > .995 || b[0] + b[2] > .995;
+  /* fraction along p→q where it crosses segment a-b, else null */
+  function cross(p, q, a, b) {
+    const rx=q.x-p.x, ry=q.y-p.y, sx=b.x-a.x, sy=b.y-a.y, d=rx*sy-ry*sx;
+    if (Math.abs(d) < 1e-12) return null;
+    const t=((a.x-p.x)*sy-(a.y-p.y)*sx)/d, u=((a.x-p.x)*ry-(a.y-p.y)*rx)/d;
+    return (t > 0 && t <= 1 && u >= 0 && u <= 1) ? t : null;
+  }
+  function inPoly(p, poly) {
+    let inside = false;
+    for (let i=0, j=poly.length-1; i<poly.length; j=i++) {
+      const a=poly[i], b=poly[j];
+      if ((a.y > p.y) !== (b.y > p.y) && p.x < (b.x-a.x)*(p.y-a.y)/(b.y-a.y)+a.x) inside = !inside;
+    }
+    return inside;
+  }
+  /* remove overlapping boxes, including car/truck double labels */
+  function dedupe(dets) {
+    const out = [];
+    [...dets].sort((a,b) => b.score-a.score).forEach(d => { if (!out.some(o => iou(o.box, d.box) > .55)) out.push(d); });
+    return out;
+  }
+  class Tracker {
+    constructor() { this.reset(); this.nextId = 1; }
+    reset() { this.tracks = []; }
+    update(dets, t) {                               // t in seconds
+      this.tracks = this.tracks.filter(k => t - k.t <= .8);
+      const pairs = [];
+      this.tracks.forEach(k => {
+        const dt = t - k.t, p = [k.box[0]+k.vx*dt, k.box[1]+k.vy*dt, k.box[2], k.box[3]];
+        dets.forEach(d => {
+          const o = iou(p, d.box);
+          const dist = Math.hypot(p[0]+p[2]/2-d.box[0]-d.box[2]/2, p[1]+p[3]/2-d.box[1]-d.box[3]/2) / Math.hypot(p[2], p[3]);
+          const size = (d.box[2]*d.box[3]) / (p[2]*p[3]);
+          if ((o > .15 || dist < .6) && size > .4 && size < 2.5) pairs.push({k, d, s: o + Math.max(0, 1-dist)});
+        });
+      });
+      pairs.sort((a,b) => b.s-a.s);
+      const usedK = new Set(), usedD = new Set(), seen = [];
+      for (const {k, d} of pairs) {
+        if (usedK.has(k) || usedD.has(d)) continue;
+        usedK.add(k); usedD.add(d);
+        const dt = t - k.t;
+        if (dt > 0) { k.vx = (d.box[0]+d.box[2]/2-k.box[0]-k.box[2]/2)/dt; k.vy = (d.box[1]+d.box[3]-k.box[1]-k.box[3])/dt; }
+        k.prev = {a: anchor(k.box), t: k.t, box: k.box};
+        this.apply(k, d, t); seen.push(k);
+      }
+      dets.filter(d => !usedD.has(d)).forEach(d => {
+        const k = {id: this.nextId++, vx:0, vy:0, hits:0, scores:0, votes:{}, pts:[], cross:{}, prev:null, result:null};
+        this.apply(k, d, t); this.tracks.push(k); seen.push(k);
+      });
+      return seen;
+    }
+    apply(k, d, t) {
+      k.box = d.box; k.t = t; k.hits++; k.scores += d.score;
+      k.votes[d.cls] = (k.votes[d.cls]||0) + d.score;
+      k.cls = Object.keys(k.votes).sort((a,b) => k.votes[b]-k.votes[a])[0];
+      k.conf = k.scores / k.hits;
+      k.pts.push({...anchor(d.box), t}); if (k.pts.length > 150) k.pts.shift();
+    }
+  }
+  /* Record line crossings; return a measurement or rejection once both lines are crossed. */
+  function measure(k, lines, cfg) {
+    if (k.result || !k.prev) return null;
+    const p = k.prev.a, q = anchor(k.box);
+    ['A','B'].forEach(n => {
+      if (k.cross[n]) return;
+      const f = cross(p, q, lines[n][0], lines[n][1]);
+      if (f !== null) k.cross[n] = {t: k.prev.t + f*(k.t-k.prev.t), gap: k.t-k.prev.t, clip: clipped(k.box)||clipped(k.prev.box)};
+    });
+    const {A, B} = k.cross;
+    if (!A || !B) return null;
+    const [first, last] = A.t <= B.t ? [A,B] : [B,A];
+    const T = last.t - first.t;
+    const between = k.pts.filter(s => s.t >= first.t && s.t <= last.t);
+    const samples = between.length;
+    const reject = reason => (k.result = {ok:false, reason});
+    if (T <= 0) return reject('both lines crossed in the same frame');
+    if (A.clip || B.clip) return reject('vehicle cut off at the frame edge');
+    if (Math.max(A.gap, B.gap) > .4) return reject('gap in tracking at a line');
+    if (samples < 3 || k.hits < 5) return reject('too few frames between lines');
+    if (k.conf < cfg.minConf/100) return reject('tracking confidence too low');
+    const timeErr = Math.hypot(A.gap, B.gap) / Math.sqrt(12) / T;
+    if (timeErr > .12) return reject('frame rate too low for this distance');
+    // straightness of the path between the lines
+    const s = between[0], e = between[between.length-1], len = Math.hypot(e.x-s.x, e.y-s.y) || 1e-9;
+    const dev = Math.max(...between.map(m => Math.abs((e.x-s.x)*(s.y-m.y)-(s.x-m.x)*(e.y-s.y))/len)) / len;
+    if (dev > .2) return reject('erratic path (possible ID mix-up)');
+    const speed = speedKmh(cfg.distance, T);
+    if (speed < 3 || speed > 250) return reject('result outside plausible range');
+    const rel = Math.hypot(timeErr*2, cfg.distTol/100, .02);   // 2σ timing, tape, anchor
+    const conf = Math.round(100 * Math.max(0, Math.min(.95, 1 - rel - dev*.5 - (1-k.conf)*.3 - (samples<5 ? .08 : 0))));
+    if (conf < 50) return reject('measurement confidence too low');
+    return (k.result = {ok:true, speed, err: speed*rel, conf, seconds: T, samples});
+  }
+  const classify = (r, cfg) => {
+    if (!r || !r.ok) return 'none';
+    const v = cfg.strict ? r.speed - r.err : r.speed;
+    if (v > cfg.limit) return 'over';
+    return r.speed >= cfg.limit*cfg.warnPct/100 ? 'warn' : 'ok';
+  };
+  /* Camera-motion test on small grayscale images; mask=1 means ignore pixel */
+  function motion(ref, cur, w, h, mask) {
+    const score = (dx, dy) => {
+      let n=0, sa=0, sb=0, aa=0, bb=0, ab=0;
+      for (let y=4; y<h-4; y++) for (let x=4; x<w-4; x++) {
+        const i=y*w+x; if (mask && mask[i]) continue;
+        const a=ref[i], b=cur[(y+dy)*w+x+dx];
+        n++; sa+=a; sb+=b; aa+=a*a; bb+=b*b; ab+=a*b;
+      }
+      const va=aa-sa*sa/n, vb=bb-sb*sb/n;
+      return (n < w*h*.25 || va/n < 20) ? null : (ab-sa*sb/n)/Math.sqrt(va*vb || 1);
+    };
+    const zero = score(0,0); if (zero === null) return null;   // cannot judge
+    let best = zero, shift = 0;
+    for (let dy=-3; dy<=3; dy++) for (let dx=-3; dx<=3; dx++) {
+      const s = score(dx,dy); if (s > best) { best = s; shift = Math.hypot(dx,dy); }
+    }
+    return (shift >= 1 && best - zero > .03) || best < .5;
+  }
+  return {VEH, speedKmh, iou, anchor, cross, inPoly, dedupe, Tracker, measure, classify, motion};
+})();
+if (typeof module !== 'undefined') module.exports = Core;
+</script>
+
+<script>
+'use strict';
+const $ = s => document.querySelector(s);
+const video=$('#video'), overlay=$('#overlay'), ctx=overlay.getContext('2d'), stage=$('#stage');
+const DEF = {limit:50, warnPct:90, distance:10, distTol:3, strict:false, sens:50, minConf:55, car:true, motorcycle:true, bus:true, truck:true,
+  model:'lite_mobilenet_v2', res:'1280', auto:true, blur:true, sound:true, visual:true, vibrate:false, theme:'dark',
+  lines:{A:[{x:.15,y:.55},{x:.85,y:.55}], B:[{x:.08,y:.8},{x:.92,y:.8}]},
+  zone:[{x:.02,y:.25},{x:.98,y:.25},{x:.98,y:.99},{x:.02,y:.99}]};
+const clone = o => JSON.parse(JSON.stringify(o));
+let cfg = clone(DEF);
+try { Object.assign(cfg, JSON.parse(localStorage.getItem('vs-cfg')) || {}); } catch {}
+const persist = () => { try { localStorage.setItem('vs-cfg', JSON.stringify(cfg)); } catch {} };
+
+let stream=null, detecting=false, calibrated=false, editing=null, drag=null, busy=false, epoch=0, facing='environment';
+const tracker = new Core.Tracker();
+let visible=[], counted=new Set(), session={total:0, over:0, speeds:[]}, infFps=0, camFps=0, lastRes=0, lastCam=0;
+const frameCv=document.createElement('canvas'), detCv=document.createElement('canvas'), motCv=document.createElement('canvas');
+motCv.width=64; motCv.height=36;
+let refGray=null, movedSince=0, lastMot=0;
+
+/* ---------- UI helpers ---------- */
+let toastT;
+function toast(m){ const e=$('#toast'); e.textContent=m; e.hidden=false; clearTimeout(toastT); toastT=setTimeout(()=>e.hidden=true,3800); }
+function pill(id, text, cls){ const e=$(id); e.textContent=text; e.className='pill '+(cls||''); }
+function banner(){
+  const b=$('#banner'); b.className = calibrated ? 'ok' : '';
+  b.textContent = !calibrated ? 'Speed measurement unavailable — camera calibration required.'
+    : !detecting ? 'Calibrated. Start detection to measure.' : 'Calibrated — speeds shown are estimates.';
+  pill('#pCal', calibrated?'Calibrated':'Not calibrated', calibrated?'ok':'warn');
+}
+function buttons(){
+  const on=!!stream;
+  ['#bStop','#bSwitch','#bCal','#bSnap'].forEach(s=>$(s).disabled=!on);
+  $('#bDetect').disabled = !on || !ai.ready;
+  $('#bDetect').textContent = detecting ? 'Pause detection' : 'Start detection';
+  stage.classList.toggle('live', detecting);
+  $('#rec').classList.toggle('live', detecting);
+  $('#rec').textContent = detecting ? 'DETECTING' : on ? 'PREVIEW' : 'STANDBY';
+  $('#empty').hidden = on;
+  banner(); quality();
+}
+
+/* ---------- AI: Web Worker, with main-thread fallback ---------- */
+const LIBS = ['https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js',
+              'https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js'];
+const ai = {ready:false, worker:null, model:null, pending:null, gen:0, seq:0};
+function workerSource(){ return `
+  let model;
+  onmessage = async e => {
+    const m = e.data;
+    try {
+      if (m.type === 'load') {
+        importScripts(...m.libs);
+        await tf.ready();
+        if (tf.getBackend() !== 'webgl') throw new Error('no worker GPU');
+        model = await cocoSsd.load({base: m.base});
+        postMessage({type:'ready', backend: tf.getBackend()});
+      } else {
+        const r = await model.detect(m.bitmap, 30, m.min);
+        m.bitmap.close();
+        postMessage({type:'result', id: m.id, r});
+      }
+    } catch (err) { postMessage({type:'error', id: m.id, msg: String(err && err.message || err)}); }
+  };`; }
+const script = src => new Promise((ok, no) => {
+  const s=document.createElement('script'); s.src=src; s.onload=ok; s.onerror=()=>{s.remove(); no(new Error('Could not download '+src));}; document.head.appendChild(s);
+});
+async function loadAI(){
+  const gen=++ai.gen; ai.ready=false; ai.worker?.terminate(); ai.worker=null; ai.model=null;
+  ai.pending?.no(new Error('model changed')); ai.pending=null;
+  pill('#pAI','AI: loading…','warn'); buttons();
+  const done = how => { if (gen!==ai.gen) return; ai.ready=true; pill('#pAI','AI ready ('+how+')','ok'); buttons(); };
+  if (window.Worker && window.OffscreenCanvas && window.createImageBitmap) {
+    try {
+      const w = new Worker(URL.createObjectURL(new Blob([workerSource()], {type:'text/javascript'})));
+      await new Promise((ok, no) => {
+        const t=setTimeout(()=>no(new Error('timeout')), 45000);
+        w.onmessage=e=>{ clearTimeout(t); e.data.type==='ready' ? ok() : no(new Error(e.data.msg)); };
+        w.onerror=e=>{ clearTimeout(t); no(new Error(e.message)); };
+        w.postMessage({type:'load', libs:LIBS, base:cfg.model});
+      });
+      if (gen!==ai.gen) return w.terminate();
+      w.onmessage=e=>{ const p=ai.pending; if(!p || e.data.id!==p.id) return; ai.pending=null; e.data.type==='result' ? p.ok(e.data.r) : p.no(new Error(e.data.msg)); };
+      w.onerror=e=>{ ai.pending?.no(new Error(e.message)); ai.pending=null; };
+      ai.worker=w; return done('background worker');
+    } catch (err) { console.warn('Worker unavailable:', err.message); }
+  }
+  try {
+    for (const src of LIBS) if (!(src.includes('coco') ? window.cocoSsd : window.tf)) await script(src);
+    await tf.ready();
+    const m = await cocoSsd.load({base: cfg.model});
+    if (gen!==ai.gen) return;
+    ai.model=m; done(tf.getBackend());
+  } catch (err) {
+    if (gen!==ai.gen) return;
+    pill('#pAI','AI failed to load','bad'); buttons();
+    toast('AI model could not load: '+err.message+'. Check the connection, then tap the AI status to retry.');
+  }
+}
+async function infer(canvas, min){
+  if (ai.worker) {
+    const bitmap = await createImageBitmap(canvas);
+    return new Promise((ok,no)=>{ const id=++ai.seq; ai.pending={id,ok,no}; ai.worker.postMessage({type:'detect', id, bitmap, min}, [bitmap]); });
+  }
+  return ai.model.detect(canvas, 30, min);
+}
+$('#pAI').onclick = () => { if (!ai.ready) loadAI(); };
+
+/* ---------- Camera ---------- */
+/* How the page was opened decides whether Chrome will allow a camera at all. */
+function pageContext(){
+  const p=location.protocol, local=['localhost','127.0.0.1','[::1]'].includes(location.hostname);
+  if (p==='https:' || (p==='http:' && local)) return {ok:true};
+  const how = p==='file:' ? 'as a local file (file://)' : p==='content:' ? 'from Downloads or a file manager (content://)'
+    : p==='http:' ? 'over plain HTTP' : 'from an unsupported address ('+p+')';
+  return {ok:false, local:p==='file:'||p==='content:',
+    msg:`This page was opened ${how}. The camera needs HTTPS hosting.\n\nUpload this file as index.html to an HTTPS host such as GitHub Pages, then open the https:// link in Chrome. Changing Chrome’s camera settings will not fix this.`};
+}
+function cameraHelp(msg, pillText, permText){
+  stage.classList.add('help');
+  $('#emptyMsg').textContent=msg; $('#startCam').hidden=true; $('#retryCam').hidden=false;
+  pill('#pCam',pillText,'bad'); pill('#pPerm', permText||'Permission: not the cause', permText?'bad':'warn');
+}
+const SETTINGS_HELP = `Camera permission is blocked.
+
+1. Tap the icon left of the address bar → Permissions → Camera → Allow (or Reset permission).
+2. Or Chrome ⋮ → Settings → Site settings → Camera: turn it on and remove this site from the blocked list.
+3. Android Settings → Apps → Chrome → Permissions → Camera → Allow.
+
+Then tap Retry Camera. If this page is inside another app’s browser, open it in Chrome.`;
+function explain(e){
+  const c=pageContext(), name=e?.name||'Error';
+  if (!c.ok && (c.local || name==='NotAllowedError' || name==='SecurityError' || name==='NotSupportedError'))
+    return cameraHelp(c.msg,'HTTPS required','Permission: unavailable here');
+  const table={
+    NotAllowedError:[SETTINGS_HELP,'Camera blocked','Permission: denied'],
+    NotFoundError:['No camera was found on this device. Connect or enable a camera, then retry.','No camera found'],
+    NotReadableError:['The camera could not be started. Close other apps or tabs using it (camera, video call, flashlight), then retry. Restarting the phone can help.','Camera busy'],
+    OverconstrainedError:['The selected camera or resolution is not available. Retry uses the default rear camera at 640 × 480.','Unsupported camera setting'],
+    SecurityError:['The browser’s security policy blocked the camera. Open the page directly over HTTPS in Chrome, not inside a frame or another app.','Security block'],
+    AbortError:['The camera stopped while starting. Tap Retry Camera.','Camera interrupted'],
+    NotSupportedError:['This browser does not support camera access. Use a current version of Chrome.','Camera unsupported']
+  };
+  const [msg,label,perm]=table[name] || [`Camera error: ${name}. ${e?.message||''}`,'Camera error'];
+  cameraHelp(msg,label,perm);
+}
+/* Reads the permission state only; it never opens a prompt. */
+async function watchPermission(){
+  if (!pageContext().ok) return;
+  try {
+    const st=await navigator.permissions.query({name:'camera'});
+    const show=()=>pill('#pPerm','Permission: '+({granted:'granted',denied:'denied',prompt:'not granted yet'}[st.state]), st.state==='granted'?'ok':st.state==='denied'?'bad':'warn');
+    st.onchange=show; show();
+  } catch {}
+}
+let starting=false;
+async function startCamera(){
+  if (starting) return;                       // one request at a time
+  if (!navigator.mediaDevices?.getUserMedia) return explain({name:'NotSupportedError'});
+  stopCamera(); const my=epoch; starting=true;  // old tracks are stopped first
+  pill('#pPerm','Permission: requesting…','warn');
+  const w=+cfg.res, h = w===640?480 : w*9/16, id=$('#camSel').value;
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({audio:false, video:{...(id?{deviceId:{exact:id}}:{facingMode:{ideal:facing}}), width:{ideal:w}, height:{ideal:h}, frameRate:{ideal:30}}});
+    if (my!==epoch) return s.getTracks().forEach(t=>t.stop());
+    stream=s; video.srcObject=s;
+    s.getVideoTracks()[0].onended = () => { stopCamera(); toast('Camera disconnected.'); };
+    pill('#pPerm','Permission: granted','ok'); pill('#pCam','Camera connected','ok');
+    stage.classList.remove('help'); $('#startCam').hidden=false; $('#retryCam').hidden=true;
+    $('#emptyMsg').textContent='Camera stopped. Keep the device fixed in place before calibrating.';
+    video.play().catch(()=>toast('Tap the video to start playback.'));   // not a permission error
+    loop(my); listCameras().catch(()=>{});
+    navigator.wakeLock?.request('screen').then(l=>ai.lock=l).catch(()=>{});
+  } catch (e) {
+    console.warn('Camera:', e.name, e.message);
+    explain(e); toast('Camera did not start. See the message on the camera panel.');
+  } finally { starting=false; buttons(); }
+}
+function stopCamera(){
+  epoch++; stream?.getTracks().forEach(t=>t.stop()); stream=null; video.srcObject=null;
+  detecting=false; busy=false; invalidate(); clearTracks(); ai.lock?.release?.().catch(()=>{});
+  ctx.clearRect(0,0,overlay.width,overlay.height); $('#fps').textContent=''; infFps=camFps=0;
+  pill('#pCam','Camera off'); buttons();
+}
+async function listCameras(){
+  const sel=$('#camSel'), cur=sel.value;
+  const cams=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='videoinput');
+  sel.replaceChildren(new Option('Rear (preferred)',''), ...cams.map((c,i)=>new Option(c.label||'Camera '+(i+1), c.deviceId)));
+  sel.value=cur;
+}
+async function switchCamera(){
+  const set=stream?.getVideoTracks()[0].getSettings() || {};
+  await listCameras().catch(()=>{});
+  const ids=[...$('#camSel').options].map(o=>o.value).filter(Boolean);
+  if (!set.facingMode && ids.length>1) $('#camSel').value=ids[(ids.indexOf(set.deviceId)+1)%ids.length];   // desktop webcams
+  else { facing = (set.facingMode||facing)==='user'?'environment':'user'; $('#camSel').value=''; }        // phone front/rear
+  startCamera();
+}
+
+/* ---------- Frame loop ---------- */
+function loop(my){
+  const useRVFC='requestVideoFrameCallback' in HTMLVideoElement.prototype;
+  let last=-1;
+  const tick=(now, meta)=>{
+    if (my!==epoch) return;
+    useRVFC ? video.requestVideoFrameCallback(tick) : requestAnimationFrame(tick);
+    if (!meta && video.currentTime===last) return;
+    last=video.currentTime;
+    const W=video.videoWidth, H=video.videoHeight; if (!W) return;
+    if (overlay.width!==W || overlay.height!==H) {      // rotation or resolution change
+      overlay.width=W; overlay.height=H; stage.style.setProperty('--ar', W+'/'+H);
+      if (calibrated) invalidate('Video size or orientation changed.');
+      clearTracks();
+    }
+    if (lastCam) camFps = camFps*.9 + (1000/(now-lastCam))*.1; lastCam=now;
+    // capture time of the frame, in seconds, from the camera/media clock
+    const t = meta ? (meta.captureTime ? meta.captureTime/1000 : meta.mediaTime) : now/1000;
+    if (detecting && ai.ready && !busy) analyse(t, my);
+    draw();
+    $('#fps').textContent = `${W}×${H} · video ${camFps.toFixed(0)} fps` + (detecting?` · AI ${infFps.toFixed(1)} fps`:'');
+  };
+  useRVFC ? video.requestVideoFrameCallback(tick) : requestAnimationFrame(tick);
+}
+async function analyse(t, my){
+  busy=true;
+  const W=video.videoWidth, H=video.videoHeight, s=Math.min(1, 1280/W), ds=Math.min(1, 640/W);
+  frameCv.width=W*s; frameCv.height=H*s; frameCv.getContext('2d').drawImage(video,0,0,frameCv.width,frameCv.height);
+  detCv.width=W*ds; detCv.height=H*ds; detCv.getContext('2d').drawImage(frameCv,0,0,detCv.width,detCv.height);
+  const dw=detCv.width, dh=detCv.height;
+  try {
+    const raw = await infer(detCv, .65 - cfg.sens*.004);
+    if (my!==epoch || !detecting) return;
+    const all = raw.map(d=>({cls:d.class, score:d.score, box:[d.bbox[0]/dw, d.bbox[1]/dh, d.bbox[2]/dw, d.bbox[3]/dh]}));
+    const dets = Core.dedupe(all.filter(d=>Core.VEH.includes(d.cls) && cfg[d.cls] && Core.inPoly(Core.anchor(d.box), cfg.zone)));
+    checkMotion(all, t);
+    visible = tracker.update(dets, t);
+    const now=performance.now(); if (lastRes) infFps = infFps ? infFps*.8 + (1000/(now-lastRes))*.2 : 1000/(now-lastRes); lastRes=now;
+    for (const k of visible) {
+      if (k.hits>=3 && !counted.has(k.id)) { counted.add(k.id); session.total++; }
+      if (calibrated) { const r=Core.measure(k, cfg.lines, cfg); if (r) finished(k, r, all); }
+    }
+    stats(); draw();
+  } catch (e) {
+    if (my===epoch) { detecting=false; buttons(); toast('Detection stopped: '+e.message); if (ai.worker) loadAI(); }
+  } finally { if (my===epoch) busy=false; }
+}
+function clearTracks(){ tracker.reset(); visible=[]; lastRes=0; lastCam=0; $('#sNow').textContent=0; }
+
+/* ---------- Calibration ---------- */
+function gray(src){
+  const g=motCv.getContext('2d',{willReadFrequently:true}); g.drawImage(src,0,0,64,36);
+  const d=g.getImageData(0,0,64,36).data, out=new Float32Array(64*36);
+  for (let i=0;i<out.length;i++) out[i]=d[i*4]*.3+d[i*4+1]*.59+d[i*4+2]*.11;
+  return out;
+}
+function checkMotion(all, t){
+  if (!calibrated || t-lastMot<.3) return;
+  lastMot=t;
+  const mask=new Uint8Array(64*36);
+  all.filter(d=>Core.VEH.includes(d.cls)||d.cls==='person').forEach(d=>{
+    for (let y=Math.max(0,Math.floor(d.box[1]*36)); y<Math.min(36,Math.ceil((d.box[1]+d.box[3])*36)); y++)
+      for (let x=Math.max(0,Math.floor(d.box[0]*64)); x<Math.min(64,Math.ceil((d.box[0]+d.box[2])*64)); x++) mask[y*64+x]=1;
+  });
+  const moved=Core.motion(refGray, gray(frameCv), 64, 36, mask);
+  if (moved) { movedSince ||= t; if (t-movedSince>1) invalidate('Camera movement or a large scene change detected.'); }
+  else if (moved===false) movedSince=0;
+}
+function invalidate(why){
+  const was=calibrated; calibrated=false; refGray=null; movedSince=0;
+  tracker.tracks.forEach(k=>{k.cross={}; k.result=null;});
+  if (was && why) { toast(why+' Calibration is no longer valid — check the lines and calibrate again.'); }
+  banner(); quality();
+}
+function geometry(){
+  const {A,B}=cfg.lines, mid=l=>({x:(l[0].x+l[1].x)/2, y:(l[0].y+l[1].y)/2});
+  const len=l=>Math.hypot(l[1].x-l[0].x, l[1].y-l[0].y), a=mid(A), b=mid(B), sep=Math.hypot(a.x-b.x,a.y-b.y);
+  const crossing=Core.cross(A[0],A[1],B[0],B[1])!==null;
+  return {sep, len:Math.min(len(A),len(B)), crossing};
+}
+function quality(){
+  const g=geometry(); let q='—', msg='';
+  const frames = infFps ? cfg.distance/(cfg.limit/3.6)*infFps : 0;
+  if (g.crossing || g.sep<.06 || g.len<.1) { q='Invalid'; msg='Lines must not cross, must be long enough and clearly separated.'; }
+  else if (calibrated) {
+    q = g.sep>.2 && (!frames || frames>=8) ? 'Good' : g.sep>.12 && (!frames || frames>=4) ? 'Fair' : 'Poor';
+    if (frames) msg=`At ${cfg.limit} km/h you get about ${frames.toFixed(1)} AI frames between lines. Aim for 8 or more; lengthen the distance if lower.`;
+  }
+  $('#sQual').textContent=q; $('#qualText').textContent=msg;
+}
+function calibrate(){
+  if (!stream || !video.videoWidth) return toast('Start the camera first.');
+  const g=geometry();
+  if (g.crossing || g.sep<.06 || g.len<.1) return toast('Lines are not usable: separate them and make them longer.');
+  if (!(cfg.distance>=1)) return toast('Enter the measured distance (at least 1 m).');
+  if (!confirm(`Confirm: lines A and B sit on real road marks ${cfg.distance} m apart, and the camera is fixed.`)) return;
+  calibrated=true; refGray=gray(video); movedSince=0; editing=null; editButtons(); clearTracks(); banner(); quality(); draw();
+}
+
+/* ---------- Results, alerts, evidence ---------- */
+function finished(k, r, all){
+  const time=new Date();
+  const li=document.createElement('li');
+  if (!r.ok) li.textContent=`${time.toLocaleTimeString()} · #${k.id} ${k.cls} · Speed estimate unavailable. (${r.reason})`;
+  else {
+    const state=Core.classify(r,cfg);
+    session.speeds.push(r.speed);
+    li.textContent=`${time.toLocaleTimeString()} · #${k.id} ${k.cls} · ≈${r.speed.toFixed(0)} ±${r.err.toFixed(0)} km/h · confidence ${r.conf}%${state==='over'?' · OVER LIMIT':''}`;
+    li.style.color = state==='over'?'var(--red)':state==='warn'?'var(--amber)':'';
+    if (state==='over') { session.over++; alertOver(k,r); if (cfg.auto) capture(k,r,all,time); }
+  }
+  const log=$('#log'); log.querySelector('.hint')?.remove(); log.prepend(li);
+  while (log.children.length>60) log.lastChild.remove();
+}
+let audio;
+function unlockAudio(){ try { audio ||= new (window.AudioContext||window.webkitAudioContext)(); audio.resume(); } catch {} }
+function alertOver(k,r){
+  if (cfg.sound && audio) [0,.22].forEach(d=>{ const o=audio.createOscillator(), g=audio.createGain(); o.frequency.value=880; g.gain.value=.15; o.connect(g).connect(audio.destination); o.start(audio.currentTime+d); o.stop(audio.currentTime+d+.15); });
+  if (cfg.visual) { const f=$('#flash'); f.classList.remove('go'); void f.offsetWidth; f.classList.add('go'); toast(`Overspeed: #${k.id} ≈${r.speed.toFixed(0)} km/h`); }
+  if (cfg.vibrate) navigator.vibrate?.([200,100,200]);
+}
+function pixelate(g, src, b){
+  const x=Math.max(0,b[0]*src.width), y=Math.max(0,b[1]*src.height), w=Math.min(src.width-x,b[2]*src.width), h=Math.min(src.height-y,b[3]*src.height);
+  if (w<2||h<2) return;
+  const t=document.createElement('canvas'); t.width=Math.max(1,Math.min(10,w/8)); t.height=Math.max(1,Math.round(t.width*h/w));
+  t.getContext('2d').drawImage(src,x,y,w,h,0,0,t.width,t.height);
+  g.imageSmoothingEnabled=false; g.drawImage(t,0,0,t.width,t.height,x,y,w,h); g.imageSmoothingEnabled=true;
+}
+function compose(src, k, r, all, time){
+  const c=document.createElement('canvas'), W=c.width=src.width, H=src.height, pad=Math.max(56, Math.round(W*.085));
+  c.height=H+pad; const g=c.getContext('2d'); g.drawImage(src,0,0);
+  if (cfg.blur) {
+    all.forEach(d=>{ if (d.cls==='person' || (Core.VEH.includes(d.cls) && (!k || Core.iou(d.box,k.box)<.55))) pixelate(g,src,d.box); });
+    if (k) { const b=k.box; pixelate(g,src,[b[0], b[1]+b[3]*.6, b[2], b[3]*.4]); }
+  }
+  if (k) { g.strokeStyle='#ef4444'; g.lineWidth=Math.max(3,W/300); g.strokeRect(k.box[0]*W,k.box[1]*H,k.box[2]*W,k.box[3]*H); }
+  g.fillStyle='#0b1220'; g.fillRect(0,H,W,pad); g.fillStyle='#fff'; const fs=Math.max(11,Math.round(W/55)); g.font=`600 ${fs}px system-ui`;
+  g.fillText(k ? `#${k.id} ${k.cls} · EST. ${r.speed.toFixed(1)} ±${r.err.toFixed(1)} km/h · LIMIT ${cfg.limit} · CONF ${r.conf}%` : 'SNAPSHOT', 10, H+fs+6, W-20);
+  g.fillText(`${time.toLocaleString()} · not a certified measurement`, 10, H+fs*2+14, W-20);
+  return new Promise((ok,no)=>c.toBlob(b=>b?ok(b):no(new Error('Image encoding failed')),'image/jpeg',.9));
+}
+async function capture(k,r,all,time){
+  try {
+    const box=[...k.box];
+    const blob=await compose(frameCv, {id:k.id, cls:k.cls, box}, r, all, time);
+    await db.put({time:time.getTime(), trackId:k.id, category:k.cls, speed:+r.speed.toFixed(1), error:+r.err.toFixed(1), limit:cfg.limit, confidence:r.conf, distance:cfg.distance, seconds:+r.seconds.toFixed(3), blurred:cfg.blur, image:blob});
+    storageInfo(); if ($('#gal').open) gallery();
+  } catch(e) { toast('Evidence could not be saved: '+e.message); }
+}
+async function snapshot(){
+  if (!video.videoWidth) return toast('Start the camera first.');
+  const c=document.createElement('canvas'); c.width=video.videoWidth; c.height=video.videoHeight; c.getContext('2d').drawImage(video,0,0);
+  try {
+    let all=[];
+    if (cfg.blur) {
+      if (!ai.ready || busy && !detecting) return toast('Blur needs the AI model. Wait for it, or turn blur off.');
+      while (busy) await new Promise(r=>setTimeout(r,30));
+      busy=true;
+      try { all=(await infer(c,.3)).map(d=>({cls:d.class, box:[d.bbox[0]/c.width,d.bbox[1]/c.height,d.bbox[2]/c.width,d.bbox[3]/c.height]})); }
+      finally { busy=false; }
+    }
+    const time=new Date(), blob=await compose(c,null,null,all,time);
+    await db.put({time:time.getTime(), category:'snapshot', speed:null, blurred:cfg.blur, image:blob});
+    download(blob, `snapshot-${time.getTime()}.jpg`); toast('Snapshot saved.'); storageInfo();
+  } catch(e) { toast('Snapshot failed: '+e.message); }
+}
+
+/* ---------- Storage (IndexedDB, memory fallback) ---------- */
+const db = (() => {
+  let mem=null, n=1, open;
+  const get = () => open ||= new Promise((ok,no)=>{ const r=indexedDB.open('vectorspeed',1); r.onupgradeneeded=()=>r.result.createObjectStore('ev',{keyPath:'id',autoIncrement:true}); r.onsuccess=()=>ok(r.result); r.onerror=()=>no(r.error); });
+  const run = async (mode, fn) => { const d=await get(); return new Promise((ok,no)=>{ const tx=d.transaction('ev',mode), q=fn(tx.objectStore('ev')); tx.oncomplete=()=>ok(q.result); tx.onerror=tx.onabort=()=>no(tx.error); }); };
+  const fallback = () => { if (!mem) { mem=new Map(); toast('Persistent storage unavailable: evidence lasts only until this page closes.'); } };
+  const ready = get().catch(fallback);
+  return {
+    async put(v){ await ready; if (mem) { mem.set(n,{...v,id:n}); return n++; } return run('readwrite',s=>s.add(v)); },
+    async all(){ await ready; return mem ? [...mem.values()] : run('readonly',s=>s.getAll()); },
+    async del(id){ await ready; return mem ? mem.delete(id) : run('readwrite',s=>s.delete(id)); },
+    async clear(){ await ready; return mem ? mem.clear() : run('readwrite',s=>s.clear()); }
+  };
+})();
+function download(blob, name){
+  const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href), 30000);
+}
+let urls=[];
+async function gallery(){
+  let list=await db.all();
+  const cat=$('#fCat').value, min=+$('#fMin').value;
+  list=list.filter(e=>(!cat||e.category===cat) && (!min||e.speed>=min)).sort((a,b)=>$('#fSort').value==='new'?b.time-a.time:a.time-b.time);
+  urls.forEach(URL.revokeObjectURL); urls=[];
+  const grid=$('#grid'); grid.replaceChildren();
+  if (!list.length) grid.textContent='No records match.';
+  for (const e of list) {
+    const url=URL.createObjectURL(e.image); urls.push(url);
+    const d=document.createElement('div'); d.className='ev';
+    const text = e.speed==null ? `Snapshot · ${new Date(e.time).toLocaleString()}` : `#${e.trackId} ${e.category} · ≈${e.speed} ±${e.error} km/h · limit ${e.limit} · confidence ${e.confidence}% · ${new Date(e.time).toLocaleString()}`;
+    d.innerHTML='<img alt="Evidence frame"><div><p></p><button>Download</button> <button class="danger">Delete</button></div>';
+    d.querySelector('img').src=url; d.querySelector('p').textContent=text;
+    d.querySelector('img').onclick=()=>{ $('#vImg').src=url; $('#vText').textContent=text+(e.seconds?` · ${e.distance} m in ${e.seconds} s`:''); $('#view').showModal(); };
+    const [dl,rm]=d.querySelectorAll('button');
+    dl.onclick=()=>download(e.image, `evidence-${e.id}-${e.time}.jpg`);
+    rm.onclick=async()=>{ if (confirm('Delete this record?')) { await db.del(e.id); gallery(); storageInfo(); } };
+    grid.appendChild(d);
+  }
+}
+const openGallery=()=>{ gallery().catch(e=>toast('Gallery error: '+e.message)); if (!$('#gal').open) $('#gal').showModal(); };
+async function exportRecords(kind){
+  const rows=(await db.all()).map(({image,...r})=>({...r, time:new Date(r.time).toISOString()}));
+  if (!rows.length) return toast('There are no records to export.');
+  const cols=['id','time','trackId','category','speed','error','limit','confidence','distance','seconds','blurred'];
+  const body = kind==='json' ? JSON.stringify(rows,null,2) : [cols.join(','), ...rows.map(r=>cols.map(c=>r[c]??'').join(','))].join('\n');
+  download(new Blob([body],{type:kind==='json'?'application/json':'text/csv'}), 'speed-evidence.'+kind);
+}
+async function storageInfo(){
+  const e=await navigator.storage?.estimate?.().catch(()=>null);
+  const n=(await db.all()).length;
+  $('#storage').textContent=`Records: ${n}` + (e?` · storage ${(e.usage/1048576).toFixed(1)} MB of ${(e.quota/1048576).toFixed(0)} MB`:'');
+}
+
+/* ---------- Drawing and editors ---------- */
+const COLORS={over:'#ef4444', warn:'#f5a524', ok:'#22c55e', none:'#60a5fa'};
+function draw(){
+  const W=overlay.width, H=overlay.height; if (!stream||!W) return;
+  ctx.clearRect(0,0,W,H);
+  const shown=overlay.getBoundingClientRect(), px=1/(Math.min(shown.width/W, shown.height/H)||1); // one CSS pixel
+  const path=(pts,close)=>{ ctx.beginPath(); pts.forEach((p,i)=>ctx[i?'lineTo':'moveTo'](p.x*W,p.y*H)); if(close) ctx.closePath(); ctx.stroke(); };
+  const handle=p=>{ ctx.fillStyle='#fff'; ctx.beginPath(); ctx.arc(p.x*W,p.y*H,9*px,0,7); ctx.fill(); };
+  ctx.lineWidth=(editing==='zone'?3:1.5)*px; ctx.strokeStyle='#94a3b8aa'; ctx.setLineDash([8*px,6*px]); path(cfg.zone,true); ctx.setLineDash([]);
+  for (const [n,color] of [['A','#22d3ee'],['B','#e879f9']]) {
+    const l=cfg.lines[n]; ctx.strokeStyle=ctx.fillStyle=color; ctx.lineWidth=3*px; path(l);
+    ctx.font=`700 ${14*px}px system-ui`; ctx.fillText(n, l[0].x*W+4*px, l[0].y*H-8*px);
+    if (editing==='lines') l.forEach(handle);
+  }
+  if (editing==='zone') cfg.zone.forEach(handle);
+  if (!detecting) return;
+  for (const k of visible) {
+    const r=k.result, c=COLORS[Core.classify(r,cfg)], [x,y,w,h]=k.box;
+    ctx.strokeStyle=c; ctx.lineWidth=2.5*px; ctx.strokeRect(x*W,y*H,w*W,h*H);
+    ctx.globalAlpha=.6; path(k.pts.slice(-25)); ctx.globalAlpha=1;
+    const speed = r?.ok ? `est. ${r.speed.toFixed(0)}±${r.err.toFixed(0)} km/h · ${r.conf}%` : !calibrated ? 'speed: calibrate' : r ? 'speed unavailable' : 'speed: measuring';
+    const lines=[`#${k.id} ${k.cls} ${(k.conf*100).toFixed(0)}%`, speed];
+    ctx.font=`600 ${12*px}px system-ui`;
+    const tw=Math.max(...lines.map(s=>ctx.measureText(s).width))+8*px, th=32*px, ly=Math.max(0,y*H-th), lx=Math.min(x*W,W-tw);
+    ctx.fillStyle=c; ctx.fillRect(lx,ly,tw,th); ctx.fillStyle='#08101f';
+    lines.forEach((s,i)=>ctx.fillText(s,lx+4*px,ly+(13+i*15)*px));
+    ctx.beginPath(); ctx.fillStyle=c; const a=Core.anchor(k.box); ctx.arc(a.x*W,a.y*H,4*px,0,7); ctx.fill();
+  }
+}
+function pointer(e){
+  const r=overlay.getBoundingClientRect(), s=Math.min(r.width/overlay.width, r.height/overlay.height);
+  const w=overlay.width*s, h=overlay.height*s;
+  return {x:(e.clientX-r.left-(r.width-w)/2)/w, y:(e.clientY-r.top-(r.height-h)/2)/h, w, h};
+}
+overlay.onpointerdown=e=>{
+  if (!editing) return;
+  const p=pointer(e), pts=editing==='zone'?cfg.zone:[...cfg.lines.A,...cfg.lines.B];
+  let best=null, d=34; pts.forEach(q=>{ const n=Math.hypot((q.x-p.x)*p.w,(q.y-p.y)*p.h); if (n<d) {d=n; best=q;} });
+  if (best) { drag=best; overlay.setPointerCapture(e.pointerId); }
+};
+overlay.onpointermove=e=>{
+  if (!drag) return; const p=pointer(e);
+  drag.x=Math.min(1,Math.max(0,p.x)); drag.y=Math.min(1,Math.max(0,p.y));
+  if (calibrated && editing==='lines') invalidate('Measurement lines changed.');
+  draw(); quality();
+};
+overlay.onpointerup=overlay.onpointercancel=()=>{ if (drag) { drag=null; persist(); clearTracks(); } };
+function editButtons(){
+  $('#bLines').classList.toggle('on',editing==='lines'); $('#bZone').classList.toggle('on',editing==='zone');
+  overlay.classList.toggle('edit',!!editing);
+}
+function edit(mode){
+  if (!stream) return toast('Start the camera first.');
+  editing = editing===mode?null:mode; editButtons(); draw();
+  if (editing) toast(mode==='lines'?'Drag the white handles onto the two road marks.':'Drag the corners of the detection zone.');
+}
+
+/* ---------- Stats and settings ---------- */
+function stats(){
+  $('#sTotal').textContent=session.total; $('#sNow').textContent=visible.filter(k=>k.hits>=3).length; $('#sOver').textContent=session.over;
+  const s=session.speeds;
+  $('#sAvg').textContent=s.length?(s.reduce((a,b)=>a+b,0)/s.length).toFixed(0):'—';
+  $('#sMax').textContent=s.length?Math.max(...s).toFixed(0):'—';
+  quality();
+}
+function syncInputs(){
+  document.querySelectorAll('[data-k]').forEach(i=>i[i.type==='checkbox'?'checked':'value']=cfg[i.dataset.k]);
+  document.documentElement.dataset.theme=cfg.theme;
+}
+document.querySelectorAll('[data-k]').forEach(i=>i.onchange=()=>{
+  const k=i.dataset.k;
+  if (i.type==='checkbox') cfg[k]=i.checked;
+  else if (i.type==='number'||i.type==='range') {
+    let v=parseFloat(i.value); if (!isFinite(v)) return syncInputs();
+    v=Math.min(+(i.max||Infinity), Math.max(+(i.min||-Infinity), v)); cfg[k]=v; i.value=v;
+  } else cfg[k]=i.value;
+  persist(); syncInputs();
+  if ((k==='distance') && calibrated) invalidate('Measurement distance changed.');
+  if (k==='model') { detecting=false; busy=false; loadAI(); }
+  if (k==='res' && stream) startCamera();
+  quality(); draw();
+});
+function toggleDetect(){
+  if (!stream) return toast('Start the camera first.');
+  if (!ai.ready) return toast('The AI model is not ready yet.');
+  unlockAudio(); detecting=!detecting; clearTracks(); buttons(); draw();
+}
+function fullscreen(){
+  if (document.fullscreenElement) return document.exitFullscreen();
+  if (stage.classList.contains('fs')) return stage.classList.remove('fs');
+  if (stage.requestFullscreen) stage.requestFullscreen().catch(()=>stage.classList.add('fs'));
+  else stage.classList.add('fs');     // iPhone Safari fallback
+}
+const goTo=id=>{ if (id==='gallery') return openGallery(); const e=$('#'+id); if (id==='side') e.querySelector('details').open=true; e.scrollIntoView({behavior:'smooth',block:'start'}); };
+$('#startCam').onclick=()=>{ unlockAudio(); startCamera(); };
+$('#retryCam').onclick=()=>{
+  unlockAudio();
+  if ($('#pCam').textContent==='Unsupported camera setting') { $('#camSel').value=''; facing='environment'; cfg.res='640'; persist(); syncInputs(); }
+  startCamera();
+};
+video.onclick=overlay.onclick=()=>{ if (stream && video.paused) video.play().catch(()=>{}); };
+$('#bDetect').onclick=toggleDetect; $('#bStop').onclick=stopCamera; $('#bSwitch').onclick=switchCamera;
+$('#bFull').onclick=fullscreen; $('#exitfs').onclick=fullscreen;
+$('#bLines').onclick=()=>edit('lines'); $('#bZone').onclick=()=>edit('zone'); $('#bCal').onclick=calibrate; $('#bSnap').onclick=snapshot;
+$('#bGal').onclick=openGallery; $('#bSet').onclick=()=>goTo('side');
+$('#camSel').onchange=()=>{ if (stream) startCamera(); };
+$('#gClose').onclick=()=>$('#gal').close(); $('#vClose').onclick=()=>$('#view').close();
+['#fSort','#fCat','#fMin'].forEach(s=>$(s).oninput=()=>gallery());
+$('#xJson').onclick=()=>exportRecords('json'); $('#xCsv').onclick=()=>exportRecords('csv');
+$('#xAll').onclick=async()=>{ if (confirm('Delete ALL evidence records? This cannot be undone.')) { await db.clear(); gallery(); storageInfo(); } };
+$('#bReset').onclick=()=>{
+  if (!confirm('Reset all settings, lines and zone?')) return;
+  const model=cfg.model; cfg=clone(DEF); persist(); syncInputs(); invalidate('Settings were reset.');
+  if (model!==cfg.model) { detecting=false; busy=false; loadAI(); }
+  draw();
+};
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>goTo(b.dataset.go));
+document.onkeydown=e=>{
+  if (e.ctrlKey||e.metaKey||e.altKey||/INPUT|SELECT|BUTTON|SUMMARY/.test(e.target.tagName)||document.querySelector('dialog[open]')) return;
+  const f={' ':toggleDetect,l:()=>edit('lines'),z:()=>edit('zone'),c:calibrate,s:snapshot,g:openGallery,f:fullscreen,e:()=>goTo('side'),
+    escape:()=>stage.classList.remove('fs')}[e.key.toLowerCase()];
+  if (f) { e.preventDefault(); f(); }
+};
+document.addEventListener('visibilitychange',()=>{ if (document.hidden && stream) { clearTracks(); if (calibrated) invalidate('The page was in the background.'); } });
+addEventListener('resize',draw);
+syncInputs(); buttons(); storageInfo().catch(()=>{}); loadAI();
+if (!pageContext().ok) explain({name:'NotSupportedError'}); else watchPermission();
+</script>
+</body>
+</html>
